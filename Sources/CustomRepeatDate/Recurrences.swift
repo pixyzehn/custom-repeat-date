@@ -20,8 +20,7 @@ public extension Calendar {
         startingAt start: Date,
         in range: Range<Date>? = nil
     ) -> some Sequence<Date> {
-        guard identifier == .gregorian, start.isSupportedRepeatDate, component(.era, from: start) == 1,
-              let (unit, interval) = option.recurrenceInterval, 1 ... 999 ~= interval else {
+        guard identifier == .gregorian, start.isSupportedRepeatDate, component(.era, from: start) == 1 else {
             return AnySequence<Date>([])
         }
 
@@ -35,6 +34,12 @@ public extension Calendar {
         var civilCalendar = self
         civilCalendar.timeZone = .gmt
         let startDayComponents = dateComponents([.era, .year, .month, .day], from: start)
+        guard let startDayOfMonth = startDayComponents.day,
+              let plan = RecurrencePlan(option: option, startDayOfMonth: startDayOfMonth) else {
+            return AnySequence<Date>([])
+        }
+        let unit = plan.unit
+        let interval = plan.interval
 
         // Pad the UTC search bounds to cover all possible local dates, even
         // when a clock change rolls the local date back into the previous day.
@@ -49,10 +54,10 @@ public extension Calendar {
             return AnySequence<Date>([])
         }
 
-        let startDayOfMonth = civilCalendar.component(.day, from: startDay)
         let startTime = dateComponents([.hour, .minute, .second, .nanosecond], from: start)
         return AnySequence {
             var period: Date? = firstPeriod
+            var emptyPeriods = 0
             var occurrences = [Date]().makeIterator()
 
             return AnyIterator<Date> {
@@ -61,7 +66,20 @@ public extension Calendar {
                     guard let currentPeriod = period, currentPeriod <= lastPeriod else { return nil }
                     period = civilCalendar.date(byAdding: unit, value: interval, to: currentPeriod)
 
-                    let dates = civilCalendar.recurrenceDays(in: currentPeriod, option: option, startDayOfMonth: startDayOfMonth)
+                    let dates = civilCalendar.recurrenceDays(in: currentPeriod, option: plan.option, startDayOfMonth: startDayOfMonth)
+                    // Only count missing civil dates after the Gregorian cutover.
+                    // Time zone gaps and range filtering do not repeat on this cycle.
+                    if dates.isEmpty {
+                        if civilCalendar.component(.year, from: currentPeriod) >= 1583 {
+                            emptyPeriods += 1
+                            if emptyPeriods == plan.emptyPeriodLimit {
+                                period = nil
+                                return nil
+                            }
+                        }
+                        continue
+                    }
+                    emptyPeriods = 0
                     let matches = dates.compactMap { day -> Date? in
                         if day == startDay { return start }
                         guard civilCalendar.component(.era, from: day) == 1 else { return nil }
@@ -88,14 +106,14 @@ private extension Calendar {
         case .daily:
             return [period]
         case let .weekly(_, weekdays):
-            return Set(weekdays).compactMap { weekday in
+            return weekdays.compactMap { weekday in
                 let offset = (weekday.rawValue - firstWeekday + 7) % 7
                 return date(byAdding: .day, value: offset, to: period)
             }
         case let .monthly(_, .daysOfMonth(days)):
             let month = component(.month, from: period)
             let lastDay = range(of: .day, in: .month, for: period)?.last
-            return Set(days).compactMap { day in
+            return days.compactMap { day in
                 guard let day = day == CustomRepeatDateOption.MonthlyOption.lastDay ? lastDay : day else { return nil }
                 return fixedDayDate(year: year, month: month, day: day, timeComponents: dateOnly)
             }
@@ -104,34 +122,67 @@ private extension Calendar {
             return weekdayOrdinalDate(year: year, month: month, timeComponents: dateOnly, weekdayOrdinal: ordinal, weekday: weekday)
                 .map { [$0] } ?? []
         case let .yearly(_, .daysOfYear(months)):
-            return Set(months).compactMap { month in
+            return months.compactMap { month in
                 fixedDayDate(year: year, month: month, day: startDayOfMonth, timeComponents: dateOnly)
             }
         case let .yearly(_, .daysOfWeek(months, ordinal, weekday)):
-            return Set(months).compactMap { month in
+            return months.compactMap { month in
                 weekdayOrdinalDate(year: year, month: month, timeComponents: dateOnly, weekdayOrdinal: ordinal, weekday: weekday)
             }
         }
     }
 }
 
-private extension CustomRepeatDateOption {
-    var recurrenceInterval: (Calendar.Component, Int)? {
-        switch self {
+struct RecurrencePlan {
+    let option: CustomRepeatDateOption
+    let unit: Calendar.Component
+    let interval: Int
+    let emptyPeriodLimit: Int
+
+    init?(option: CustomRepeatDateOption, startDayOfMonth: Int) {
+        // Gregorian weekdays and leap days repeat every 400 years. For the
+        // 30th and 31st, only the month matters. Count only reachable periods.
+        let cycle: Int
+        switch option {
         case let .daily(frequency):
-            return (.day, frequency)
+            self.option = option
+            unit = .day
+            interval = frequency
+            cycle = 1
         case let .weekly(frequency, weekdays) where !weekdays.isEmpty:
-            return (.weekOfYear, frequency)
+            self.option = .weekly(frequency: frequency, weekdays: Array(Set(weekdays)))
+            unit = .weekOfYear
+            interval = frequency
+            cycle = 1
         case let .monthly(frequency, .daysOfMonth(days))
-            where !days.isEmpty && days.allSatisfy({ 1 ... 31 ~= $0 || $0 == MonthlyOption.lastDay }):
-            return (.month, frequency)
+            where !days.isEmpty && days.allSatisfy({ 1 ... 31 ~= $0 || $0 == CustomRepeatDateOption.MonthlyOption.lastDay }):
+            self.option = .monthly(frequency: frequency, option: .daysOfMonth(days: Array(Set(days))))
+            unit = .month
+            interval = frequency
+            cycle = days.contains(29) ? 4800 : 12
         case let .monthly(frequency, .daysOfWeek):
-            return (.month, frequency)
-        case let .yearly(frequency, .daysOfYear(months)), let .yearly(frequency, .daysOfWeek(months, _, _)):
+            self.option = option
+            unit = .month
+            interval = frequency
+            cycle = 4800
+        case let .yearly(frequency, .daysOfYear(months)):
             guard !months.isEmpty, months.allSatisfy({ 1 ... 12 ~= $0 }) else { return nil }
-            return (.year, frequency)
+            self.option = .yearly(frequency: frequency, option: .daysOfYear(months: Array(Set(months))))
+            unit = .year
+            interval = frequency
+            cycle = startDayOfMonth == 29 ? 400 : 1
+        case let .yearly(frequency, .daysOfWeek(months, ordinal, weekday)):
+            guard !months.isEmpty, months.allSatisfy({ 1 ... 12 ~= $0 }) else { return nil }
+            self.option = .yearly(frequency: frequency, option: .daysOfWeek(
+                months: Array(Set(months)), weekdayOrdinal: ordinal, weekday: weekday
+            ))
+            unit = .year
+            interval = frequency
+            cycle = 400
         default:
             return nil
         }
+        guard 1 ... 999 ~= interval else { return nil }
+        emptyPeriodLimit = cycle / gcd(cycle, interval)
     }
 }

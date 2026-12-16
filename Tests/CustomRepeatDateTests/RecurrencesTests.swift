@@ -1,4 +1,4 @@
-import CustomRepeatDate
+@testable import CustomRepeatDate
 import Foundation
 import Testing
 
@@ -110,6 +110,41 @@ struct RecurrencesTests {
         #expect(Array(calendar.recurrences(of: option, startingAt: start, in: start ..< end)) == expected)
     }
 
+    @Test func dailyKeepsTimeShiftWithinTheSelectedDay() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let start = try date(2026, 3, 7, hour: 2, minute: 30, calendar: calendar)
+        let shifted = try date(2026, 3, 8, hour: 3, minute: 30, calendar: calendar)
+
+        #expect(calendar.nextDate(after: start, option: .daily(frequency: 1)) == shifted)
+    }
+
+    @Test func dailySkipsTimeThatWouldRollIntoTomorrow() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Nuuk"))
+        let start = try date(2026, 3, 27, hour: 23, minute: 30, calendar: calendar)
+        let next = try date(2026, 3, 29, hour: 23, minute: 30, calendar: calendar)
+        let following = try date(2026, 3, 30, hour: 23, minute: 30, calendar: calendar)
+        let option = CustomRepeatDateOption.daily(frequency: 1)
+
+        #expect(calendar.nextDate(after: start, option: option) == next)
+        #expect(calendar.nextDate(after: next, option: option) == following)
+        #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(3)) == [start, next, following])
+    }
+
+    @Test func dailyPreservesIntervalAcrossMissingLocalDay() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "Pacific/Apia"))
+        let start = try date(2011, 12, 29, calendar: calendar)
+        let next = try date(2011, 12, 31, calendar: calendar)
+        let following = try date(2012, 1, 2, calendar: calendar)
+        let option = CustomRepeatDateOption.daily(frequency: 2)
+
+        #expect(calendar.nextDate(after: start, option: option) == next)
+        #expect(calendar.nextDate(after: next, option: option) == following)
+        #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(3)) == [start, next, following])
+    }
+
     @Test func dailySkipsMissingLocalDayWithoutShiftingCadence() throws {
         var calendar = self.calendar
         calendar.timeZone = try #require(TimeZone(identifier: "Pacific/Apia"))
@@ -118,6 +153,7 @@ struct RecurrencesTests {
         let januaryThird = try date(2012, 1, 3, calendar: calendar)
         let option = CustomRepeatDateOption.daily(frequency: 2)
 
+        #expect(calendar.nextDate(after: start, option: option) == januaryFirst)
         #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(3)) == [start, januaryFirst, januaryThird])
     }
 
@@ -173,11 +209,46 @@ struct RecurrencesTests {
         #expect(Array(calendar.recurrences(of: option, startingAt: firstUnsupportedDate).prefix(1)).isEmpty)
     }
 
-    @Test func sequenceEndsWhenTheSelectedMonthNeverHasTheSelectedDay() throws {
+    @Test func impossibleMonthlyRuleChecksOnlyOneFebruary() throws {
         let start = try date(2026, 2, 1, calendar: calendar)
-        let option = CustomRepeatDateOption.monthly(frequency: 12, option: .daysOfMonth(days: [30]))
+        let days = Array(repeating: 30, count: 5_000)
+        let option = CustomRepeatDateOption.monthly(frequency: 12, option: .daysOfMonth(days: days))
+        let plan = try #require(RecurrencePlan(option: option, startDayOfMonth: 1))
 
+        #expect(plan.emptyPeriodLimit == 1)
+        #expect(plan.option == .monthly(frequency: 12, option: .daysOfMonth(days: [30])))
         #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(1)).isEmpty)
+    }
+
+    @Test func impossibleYearlyRuleChecksOnlyOneYear() throws {
+        let start = try date(2026, 1, 31, calendar: calendar)
+        let option = CustomRepeatDateOption.yearly(frequency: 1, option: .daysOfYear(months: [2, 4, 6, 9, 11]))
+        let plan = try #require(RecurrencePlan(option: option, startDayOfMonth: 31))
+
+        #expect(plan.emptyPeriodLimit == 1)
+        #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(1)).isEmpty)
+    }
+
+    @Test func leapDaySearchContinuesPastNonLeapCentury() throws {
+        let start = try date(2096, 2, 29, calendar: calendar)
+        let next = try date(2104, 2, 29, calendar: calendar)
+        let options: [CustomRepeatDateOption] = [
+            .monthly(frequency: 48, option: .daysOfMonth(days: [29])),
+            .yearly(frequency: 4, option: .daysOfYear(months: [2])),
+        ]
+        for option in options {
+            #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(2)) == [start, next])
+        }
+    }
+
+    @Test func skippedLocalDateDoesNotEndAValidYearlyRule() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "Pacific/Apia"))
+        let start = try date(2011, 11, 30, calendar: calendar)
+        let next = try date(2012, 12, 30, calendar: calendar)
+        let option = CustomRepeatDateOption.yearly(frequency: 1, option: .daysOfYear(months: [12]))
+
+        #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(1)) == [next])
     }
 
     @Test func invalidInputsProduceAnEmptySequence() throws {

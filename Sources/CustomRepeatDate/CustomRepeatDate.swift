@@ -2,6 +2,8 @@ import Foundation
 
 public extension Calendar {
     /// Computes the next date which matches a given option.
+    /// Daily and weekly rules skip missing local days and times that would
+    /// roll into another day, without shifting the repeat interval.
     ///
     /// - parameter date: The starting date, within years 1 through 9999 CE (UTC).
     /// - parameter option: The custom repeat date option.
@@ -22,14 +24,21 @@ public extension Calendar {
     private func nextRepeatDate(after date: Date, option: CustomRepeatDateOption) -> Date? {
         switch option {
         case let .daily(frequency):
-            guard 1 ... 999 ~= frequency else {
-                return nil
-            }
+            guard 1 ... 999 ~= frequency else { return nil }
 
+            // Keep the full fraction even when Date has sub-nanosecond precision.
             let seconds = date.timeIntervalSinceReferenceDate
             let wholeSecond = seconds.rounded(.down)
             let start = Date(timeIntervalSinceReferenceDate: wholeSecond)
-            return self.date(byAdding: .day, value: frequency, to: start)?
+            let candidate = start.addingTimeInterval(Double(frequency) * 86_400)
+            // With a constant offset, a civil day is exactly 24 hours. Across
+            // a clock change, let the sequence resolve or skip the target day.
+            let zone = timeZone
+            if zone.secondsFromGMT(for: start) == zone.secondsFromGMT(for: candidate),
+               zone.nextDaylightSavingTimeTransition(after: start).map({ $0 > candidate }) ?? true {
+                return candidate.addingFractionalSecond(seconds - wholeSecond)
+            }
+            return recurrences(of: option, startingAt: start).first { $0 > start }?
                 .addingFractionalSecond(seconds - wholeSecond)
 
         case .weekly:
@@ -307,7 +316,7 @@ private extension Date {
     }
 }
 
-private func gcd(_ lhs: Int, _ rhs: Int) -> Int {
+func gcd(_ lhs: Int, _ rhs: Int) -> Int {
     var a = lhs
     var b = rhs
     while b != 0 {

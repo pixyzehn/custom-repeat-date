@@ -19,6 +19,50 @@ struct RecurrencesTests {
         )))
     }
 
+    private func lastInstant(of date: Date) throws -> Date {
+        let day = try #require(calendar.dateInterval(of: .day, for: date))
+        return Date(timeIntervalSinceReferenceDate: day.end.timeIntervalSinceReferenceDate.nextDown)
+    }
+
+    @Test func endOfDayRecurrencesSurviveReducedDatePrecision() throws {
+        let start = try lastInstant(of: date(2005, 1, 1, calendar: calendar))
+        let january = try date(2026, 1, 1, hour: 0, calendar: calendar)
+        let february = try date(2026, 2, 1, hour: 0, calendar: calendar)
+        let cases: [(CustomRepeatDateOption, [Int])] = [
+            (.daily(frequency: 1), Array(1 ... 31)),
+            (.weekly(frequency: 1, weekdays: [.saturday]), [3, 10, 17, 24, 31]),
+            (.monthly(frequency: 1, option: .daysOfMonth(days: [1])), [1]),
+        ]
+
+        for (option, days) in cases {
+            let expected = try days.map { try lastInstant(of: date(2026, 1, $0, calendar: calendar)) }
+            let dates = calendar.recurrences(of: option, startingAt: start, in: january ..< february)
+            #expect(Array(dates) == expected)
+        }
+    }
+
+    @Test func nextDateKeepsEndOfDayWhenPrecisionChanges() throws {
+        // Both dates are the first Thursday in January.
+        let start = try lastInstant(of: date(2004, 1, 1, calendar: calendar))
+        let expected = try lastInstant(of: date(2026, 1, 1, calendar: calendar))
+        let options: [CustomRepeatDateOption] = [
+            .monthly(frequency: 264, option: .daysOfMonth(days: [1])),
+            .yearly(frequency: 22, option: .daysOfYear(months: [1])),
+            .yearly(frequency: 22, option: .daysOfWeek(months: [1], weekdayOrdinal: .first, weekday: .thursday)),
+        ]
+        for option in options {
+            #expect(calendar.nextDate(after: start, option: option) == expected)
+        }
+    }
+
+    @Test func dailyNextDateStaysOnTheFollowingDayWhenPrecisionChanges() throws {
+        // Date's spacing doubles during July 4, 2009, at 2^28 seconds from its reference date.
+        let start = try lastInstant(of: date(2009, 7, 3, calendar: calendar))
+        let expected = try lastInstant(of: date(2009, 7, 4, calendar: calendar))
+
+        #expect(calendar.nextDate(after: start, option: .daily(frequency: 1)) == expected)
+    }
+
     @Test func rangeKeepsMonthlyCadenceAndUsesHalfOpenBounds() throws {
         let start = try date(2026, 1, 13, calendar: calendar)
         let february = try date(2026, 2, 1, calendar: calendar)

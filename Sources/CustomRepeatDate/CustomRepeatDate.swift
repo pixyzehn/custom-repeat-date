@@ -26,58 +26,15 @@ public extension Calendar {
                 return nil
             }
 
-            return self.date(byAdding: .day, value: frequency, to: date)
+            let seconds = date.timeIntervalSinceReferenceDate
+            let wholeSecond = seconds.rounded(.down)
+            let start = Date(timeIntervalSinceReferenceDate: wholeSecond)
+            return self.date(byAdding: .day, value: frequency, to: start)?
+                .addingFractionalSecond(seconds - wholeSecond)
 
-        case let .weekly(frequency, weekdays):
-            guard 1 ... 999 ~= frequency, !weekdays.isEmpty else {
-                return nil
-            }
-
-            guard let currentWeek = dateInterval(of: .weekOfYear, for: date) else {
-                return nil
-            }
-
-            let timeComponents = dateComponents([.hour, .minute, .second, .nanosecond], from: date)
-            var week = currentWeek
-
-            // A Gregorian 400-year cycle contains 20,871 weeks.
-            for _ in 0 ... 20_871 {
-                var result = [Date]()
-                for weekday in Set(weekdays) {
-                    // Match the weekday itself because a timezone can skip a whole day.
-                    guard let targetDay = nextDate(
-                        after: week.start.addingTimeInterval(-1),
-                        matching: DateComponents(weekday: weekday.rawValue),
-                        matchingPolicy: .strict
-                    ), targetDay < week.end else {
-                        continue
-                    }
-
-                    // Resolve the original wall-clock time on the selected day so a
-                    // DST gap cannot skip a week or change another weekday's time.
-                    if let matchingDate = fixedDayDate(
-                        year: component(.year, from: targetDay),
-                        month: component(.month, from: targetDay),
-                        day: component(.day, from: targetDay),
-                        timeComponents: timeComponents
-                    ), matchingDate > date {
-                        result.append(matchingDate)
-                    }
-                }
-                if let nextDate = result.min() {
-                    return nextDate
-                }
-
-                // A selected weekday may not exist after a timezone skips a date.
-                // Keep searching in frequency-sized steps to preserve the schedule.
-                guard let nextWeekStart = self.date(byAdding: .weekOfYear, value: frequency, to: week.start),
-                      let nextWeek = dateInterval(of: .weekOfYear, for: nextWeekStart),
-                      nextWeek.start > week.start, nextWeek.start.isSupportedRepeatDate else {
-                    return nil
-                }
-                week = nextWeek
-            }
-            return nil
+        case .weekly:
+            // Step through civil weeks even when the time zone skips the first weekday.
+            return recurrences(of: option, startingAt: date).first { $0 > date }
 
         case let .monthly(frequency, option):
             guard 1 ... 999 ~= frequency else {
@@ -203,12 +160,12 @@ public extension Calendar {
 
                     guard var targetDate = afterDate else { continue }
                     for _ in 0 ..< maxYearIterations {
-                        var afterDateComponents = self.dateComponents([.hour, .minute, .second, .nanosecond], from: targetDate)
-                        afterDateComponents.year = component(.year, from: targetDate)
-                        afterDateComponents.month = month
-                        afterDateComponents.day = day
-
-                        if let matchingDate = fixedDayDate(from: afterDateComponents) {
+                        if let matchingDate = fixedDayDate(
+                            year: component(.year, from: targetDate),
+                            month: month,
+                            day: day,
+                            timeComponents: timeComponents
+                        ) {
                             result.append(matchingDate)
                             break
                         }
@@ -295,7 +252,6 @@ public extension Calendar {
         dateComponents.hour = timeComponents.hour
         dateComponents.minute = timeComponents.minute
         dateComponents.second = timeComponents.second
-        dateComponents.nanosecond = timeComponents.nanosecond
         dateComponents.weekdayOrdinal = weekdayOrdinal.rawValue
         dateComponents.weekday = weekday.rawValue
 
@@ -309,7 +265,7 @@ public extension Calendar {
             return nil
         }
 
-        return matchingDate
+        return matchingDate.addingFractionalSecond(Double(timeComponents.nanosecond ?? 0) / 1_000_000_000)
     }
 
     internal func fixedDayDate(
@@ -325,12 +281,7 @@ public extension Calendar {
         dateComponents.hour = timeComponents.hour
         dateComponents.minute = timeComponents.minute
         dateComponents.second = timeComponents.second
-        dateComponents.nanosecond = timeComponents.nanosecond
 
-        return fixedDayDate(from: dateComponents)
-    }
-
-    private func fixedDayDate(from dateComponents: DateComponents) -> Date? {
         guard let date = self.date(from: dateComponents) else {
             return nil
         }
@@ -342,7 +293,17 @@ public extension Calendar {
             return nil
         }
 
-        return date
+        return date.addingFractionalSecond(Double(timeComponents.nanosecond ?? 0) / 1_000_000_000)
+    }
+}
+
+private extension Date {
+    // Date loses precision farther from its reference date. Keep a fraction that
+    // rounds up to the next second within the intended second, even at midnight.
+    func addingFractionalSecond(_ fraction: TimeInterval) -> Date {
+        guard fraction > 0 else { return self }
+        let seconds = timeIntervalSinceReferenceDate
+        return Date(timeIntervalSinceReferenceDate: min(seconds + fraction, (seconds + 1).nextDown))
     }
 }
 

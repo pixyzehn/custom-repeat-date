@@ -54,7 +54,8 @@ public extension Calendar {
             return AnySequence<Date>([])
         }
 
-        let startTime = dateComponents([.hour, .minute, .second, .nanosecond], from: start)
+        let (wholeSecond, fraction) = start.repeatDateParts
+        let startTime = dateComponents([.hour, .minute, .second], from: wholeSecond)
         return AnySequence {
             var period: Date? = firstPeriod
             var emptyPeriods = 0
@@ -88,7 +89,7 @@ public extension Calendar {
                             month: civilCalendar.component(.month, from: day),
                             day: civilCalendar.component(.day, from: day),
                             timeComponents: startTime
-                        )
+                        )?.addingFractionalSecond(fraction)
                     }
                     occurrences = Set(matches.filter { lowerBound <= $0 && $0 < upperBound }).sorted().makeIterator()
                 }
@@ -98,9 +99,33 @@ public extension Calendar {
 }
 
 private extension Calendar {
+    // Work in UTC so adding a week counts actual civil days, including
+    // across the jump from October 4 to October 15, 1582.
+    func weekdayOrdinalDate(year: Int, month: Int, weekdayOrdinal: WeekdayOrdinal, weekday: Weekday) -> Date? {
+        guard let first = date(from: DateComponents(year: year, month: month, day: 1)),
+              let end = date(byAdding: .month, value: 1, to: first) else { return nil }
+
+        let firstOffset = (weekday.rawValue - component(.weekday, from: first) + 7) % 7
+        let dayCount = Int(end.timeIntervalSince(first) / 86_400)
+        let week = weekdayOrdinal == .last ? (dayCount - 1 - firstOffset) / 7 : weekdayOrdinal.rawValue - 1
+        let offset = firstOffset + week * 7
+        guard offset < dayCount else { return nil }
+        return date(byAdding: .day, value: offset, to: first)
+    }
+
+    func fixedDayDate(year: Int, month: Int, day: Int, timeComponents: DateComponents = DateComponents()) -> Date? {
+        var components = timeComponents
+        components.year = year
+        components.month = month
+        components.day = day
+        guard let date = date(from: components) else { return nil }
+        let resolved = dateComponents([.year, .month, .day], from: date)
+        guard resolved.year == year, resolved.month == month, resolved.day == day else { return nil }
+        return date
+    }
+
     func recurrenceDays(in period: Date, option: CustomRepeatDateOption, startDayOfMonth: Int) -> [Date] {
         let year = component(.year, from: period)
-        let dateOnly = DateComponents()
 
         switch option {
         case .daily:
@@ -115,19 +140,19 @@ private extension Calendar {
             let lastDay = range(of: .day, in: .month, for: period)?.last
             return days.compactMap { day in
                 guard let day = day == CustomRepeatDateOption.MonthlyOption.lastDay ? lastDay : day else { return nil }
-                return fixedDayDate(year: year, month: month, day: day, timeComponents: dateOnly)
+                return fixedDayDate(year: year, month: month, day: day)
             }
         case let .monthly(_, .daysOfWeek(ordinal, weekday)):
             let month = component(.month, from: period)
-            return weekdayOrdinalDate(year: year, month: month, timeComponents: dateOnly, weekdayOrdinal: ordinal, weekday: weekday)
+            return weekdayOrdinalDate(year: year, month: month, weekdayOrdinal: ordinal, weekday: weekday)
                 .map { [$0] } ?? []
         case let .yearly(_, .daysOfYear(months)):
             return months.compactMap { month in
-                fixedDayDate(year: year, month: month, day: startDayOfMonth, timeComponents: dateOnly)
+                fixedDayDate(year: year, month: month, day: startDayOfMonth)
             }
         case let .yearly(_, .daysOfWeek(months, ordinal, weekday)):
             return months.compactMap { month in
-                weekdayOrdinalDate(year: year, month: month, timeComponents: dateOnly, weekdayOrdinal: ordinal, weekday: weekday)
+                weekdayOrdinalDate(year: year, month: month, weekdayOrdinal: ordinal, weekday: weekday)
             }
         }
     }
@@ -185,4 +210,15 @@ struct RecurrencePlan {
         guard 1 ... 999 ~= interval else { return nil }
         emptyPeriodLimit = cycle / gcd(cycle, interval)
     }
+}
+
+private func gcd(_ lhs: Int, _ rhs: Int) -> Int {
+    var a = lhs
+    var b = rhs
+    while b != 0 {
+        let remainder = a % b
+        a = b
+        b = remainder
+    }
+    return a
 }

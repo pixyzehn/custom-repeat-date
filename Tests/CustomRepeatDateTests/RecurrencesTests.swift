@@ -24,6 +24,18 @@ struct RecurrencesTests {
         return Date(timeIntervalSinceReferenceDate: day.end.timeIntervalSinceReferenceDate.nextDown)
     }
 
+    @Test func rangeIncludesExactNextDateAcrossPrecisionChange() throws {
+        let start = try date(2017, 12, 30, hour: 12, calendar: calendar).addingTimeInterval(0.789)
+        let option = CustomRepeatDateOption.daily(frequency: 30)
+        let next = try #require(calendar.nextDate(after: start, option: option))
+        let upper = Date(timeIntervalSinceReferenceDate: next.timeIntervalSinceReferenceDate.nextUp)
+
+        #expect(next == start.addingTimeInterval(30 * 86_400))
+        #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(2)) == [start, next])
+        #expect(Array(calendar.recurrences(of: option, startingAt: start, in: next ..< upper)) == [next])
+        #expect(Array(calendar.recurrences(of: option, startingAt: start, in: start ..< next)) == [start])
+    }
+
     @Test func endOfDayRecurrencesSurviveReducedDatePrecision() throws {
         let start = try lastInstant(of: date(2005, 1, 1, calendar: calendar))
         let january = try date(2026, 1, 1, hour: 0, calendar: calendar)
@@ -198,6 +210,53 @@ struct RecurrencesTests {
         )
 
         #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(3)) == expected)
+    }
+
+    @Test func yearlySearchContinuesPastSkippedGregorianCycle() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "Pacific/Apia"))
+        // The last Friday in December fell on the 30th in all three years.
+        // Samoa skipped that day in 2011.
+        let start = try date(1611, 12, 30, hour: 12, calendar: calendar)
+        let next = try date(2411, 12, 30, hour: 12, calendar: calendar)
+        let options: [CustomRepeatDateOption] = [
+            .yearly(frequency: 400, option: .daysOfYear(months: [12])),
+            .yearly(frequency: 400, option: .daysOfWeek(months: [12], weekdayOrdinal: .last, weekday: .friday)),
+        ]
+
+        for option in options {
+            #expect(calendar.nextDate(after: start, option: option) == next)
+            #expect(Array(calendar.recurrences(of: option, startingAt: start).prefix(2)) == [start, next])
+        }
+    }
+
+    @Test func ordinalWeekdaysCountOnlyExistingDatesDuringGregorianCutover() throws {
+        let start = try date(1582, 10, 1, calendar: calendar)
+        let end = try date(1582, 11, 1, calendar: calendar)
+        // October 4 was followed by October 15. Only three Fridays existed.
+        let cases: [(WeekdayOrdinal, Weekday, Int?)] = [
+            (.first, .friday, 15), (.second, .friday, 22), (.third, .friday, 29),
+            (.fourth, .friday, nil), (.fifth, .friday, nil), (.last, .friday, 29),
+            (.first, .thursday, 4), (.second, .thursday, 21), (.last, .thursday, 28),
+        ]
+
+        for (ordinal, weekday, day) in cases {
+            let expected = try day.map { try date(1582, 10, $0, calendar: calendar) }
+            let options: [CustomRepeatDateOption] = [
+                .monthly(frequency: 1, option: .daysOfWeek(weekdayOrdinal: ordinal, weekday: weekday)),
+                .yearly(frequency: 1, option: .daysOfWeek(months: [10], weekdayOrdinal: ordinal, weekday: weekday)),
+            ]
+            for option in options {
+                let next = try #require(calendar.nextDate(after: start, option: option))
+                let dates = calendar.recurrences(of: option, startingAt: start, in: start ..< end)
+                #expect(Array(dates) == (expected.map { [$0] } ?? []))
+                if let expected {
+                    #expect(next == expected)
+                } else {
+                    #expect(next >= end)
+                }
+            }
+        }
     }
 
     @Test func sequenceEndsAtSupportedUpperBoundary() throws {

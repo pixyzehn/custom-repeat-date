@@ -25,11 +25,12 @@ jobs:
       - name: Build and test on iOS
         shell: bash
         run: |
-          # Pick one device on the newest available runtime for both building and testing.
+          # Pick an available iPhone on the newest iOS runtime, regardless of model or name.
           device=$(xcrun simctl list devices available -j | jq -er '
-            .devices | to_entries | sort_by(.key | [scan("[0-9]+") | tonumber]) | reverse
-            | first(.[].value[] | select(.name == "iPhone 18 Pro") | .udid)
-            // error("No available iPhone 18 Pro simulator")
+            .devices | to_entries | map(select(.key | contains(".iOS-")))
+            | sort_by(.key | [scan("[0-9]+") | tonumber]) | reverse
+            | first(.[].value[] | select(.deviceTypeIdentifier | contains(".iPhone-")) | .udid)
+            // error("No available iPhone simulator")
           ')
           args=(-scheme CustomRepeatDate -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO)
 

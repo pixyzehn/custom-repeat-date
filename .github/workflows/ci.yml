@@ -54,13 +54,15 @@ jobs:
 
       - name: Run tests
         id: tests
+        shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/TestResults"
           xcodebuild test-without-building \
             -xctestrun "$RUNNER_TEMP/DerivedData/Build/Products/"*.xctestrun \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -resultBundlePath "$RUNNER_TEMP/TestResults/Tests.xcresult" \
-            -parallel-testing-enabled NO
+            -parallel-testing-enabled NO \
+            2>&1 | tee "$RUNNER_TEMP/TestResults/xcodebuild.log"
 
       - name: Upload failed test results
         if: failure() && steps.tests.outcome == 'failure'

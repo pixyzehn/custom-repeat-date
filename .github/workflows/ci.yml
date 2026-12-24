@@ -16,7 +16,7 @@ jobs:
     strategy:
       matrix:
         xcode:
-          - '27.2'
+          - '27.3'
     steps:
       - uses: actions/checkout@v7
 

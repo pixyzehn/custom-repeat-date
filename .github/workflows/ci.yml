@@ -12,19 +12,30 @@ on:
 jobs:
   tests:
     runs-on: xcode-27
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       matrix:
         xcode:
           - '27.3'
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
 
-      - name: Select Xcode ${{ matrix.xcode }}
+      - name: Build and test on iOS
+        shell: bash
         run: |
-          sudo xcode-select -s /Applications/Xcode_${{ matrix.xcode }}.app
-          xcrun simctl list > /dev/null
+          # Pick one device on the newest available runtime for both building and testing.
+          device=$(xcrun simctl list devices available -j | jq -er '
+            .devices | to_entries | sort_by(.key | [scan("[0-9]+") | tonumber]) | reverse
+            | first(.[].value[] | select(.name == "iPhone 18 Pro") | .udid)
+            // error("No available iPhone 18 Pro simulator")
+          ')
+          args=(-scheme CustomRepeatDate -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO)
 
-      - name: Run test
-        run: |
-          xcodebuild test -scheme CustomRepeatDate -destination platform="iOS Simulator,name=iPhone 18 Pro"
+          # Overlap simulator startup with compilation, then wait for the device to be ready.
+          xcrun simctl bootstatus "$device" -b &
+          boot_pid=$!
+          xcodebuild build-for-testing "${args[@]}"
+          wait "$boot_pid"
+          xcodebuild test-without-building "${args[@]}"

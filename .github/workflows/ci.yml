@@ -9,6 +9,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     runs-on: xcode-27
@@ -22,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build and test on iOS
+      - name: Select iOS simulator
         shell: bash
         run: |
           # Pick an available iPhone on the newest iOS runtime, regardless of model or name.
@@ -32,11 +35,20 @@ jobs:
             | first(.[].value[] | select(.deviceTypeIdentifier | contains(".iPhone-")) | .udid)
             // error("No available iPhone simulator")
           ')
-          args=(-scheme CustomRepeatDate -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO)
+          echo "DEVICE_ID=$device" >> "$GITHUB_ENV"
 
-          # Overlap simulator startup with compilation, then wait for the device to be ready.
-          xcrun simctl bootstatus "$device" -b &
-          boot_pid=$!
-          xcodebuild build-for-testing "${args[@]}"
-          wait "$boot_pid"
-          xcodebuild test-without-building "${args[@]}"
+      - name: Build tests
+        run: |
+          xcodebuild build-for-testing -scheme CustomRepeatDate \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData"
+
+      - name: Boot iOS simulator
+        run: xcrun simctl bootstatus "$DEVICE_ID" -b
+
+      - name: Run tests
+        run: |
+          xcodebuild test-without-building \
+            -xctestrun "$RUNNER_TEMP/DerivedData/Build/Products/"*.xctestrun \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -parallel-testing-enabled NO
